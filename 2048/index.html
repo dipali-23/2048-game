@@ -38,7 +38,6 @@
         <div id="tiles" class="tiles" aria-hidden="true"></div>
         <div id="overlay" class="overlay" hidden>
           <p id="message" role="status"></p>
-          <p class="automated-note" hidden>This game looked automated, so it wasn't added to the leaderboard.</p>
           <div class="overlay-buttons">
             <button id="continue" type="button">Keep going</button>
             <button id="retry" type="button">New game</button>
@@ -78,14 +77,12 @@
       Playing as <b id="player-name"></b>.
       <button id="change-name" class="link" type="button">Change</button>
     </p>
-    <p class="automated-note" hidden>Your current game looks automated, so it won't be added to the leaderboard. A new game starts fresh.</p>
     <ol id="leaderboard-list" class="leaderboard-list"></ol>
     <p id="leaderboard-status" role="status"></p>
     <form method="dialog"><button>Close</button></form>
   </dialog>
 
   <script src="game.js"></script>
-  <script src="../fairplay.js"></script>
   <script src="../leaderboard.js"></script>
   <script src="main.js"></script>
 </body>

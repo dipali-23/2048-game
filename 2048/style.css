@@ -101,7 +101,6 @@
   animation: fade 300ms ease-out;
 }
 .overlay p { margin: 0; font-size: 2rem; font-weight: 800; }
-.overlay .automated-note { max-width: 320px; padding: 0 12px; font-size: 1rem; text-align: center; }
 .overlay-buttons { display: flex; gap: 8px; }
 
 @keyframes fade {

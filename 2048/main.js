@@ -53,18 +53,30 @@
     },
   });
 
-  // ---------- Fair play ----------
-  // Bots can play and keep their own best score, but don't get on the leaderboard.
+  // ---------- Moves and playing time ----------
+  // The leaderboard needs both for every score.
 
-  let fair;
+  const MAX_GAP_MS = 60000; // longer breaks don't count as playing time
+  let play; // { moves, ms } for the current game
+  let lastPress = null; // time of the last press
   let removed = false; // this game's score was deleted from the leaderboard
 
-  function startFairPlay(saved) {
-    fair = new window.FairPlay(saved, window.FairPlay.isTool(navigator));
+  const count = (value) => (Number.isFinite(value) && value > 0 ? value : 0);
+
+  function startPlay(saved) {
+    play = { moves: Math.floor(count(saved?.moves)), ms: count(saved?.ms) };
+    lastPress = null;
+  }
+
+  // Call for every press. `moved` is false if it changed nothing in the game.
+  function recordPress(time, moved) {
+    if (moved) play.moves++;
+    if (lastPress !== null) play.ms += Math.min(MAX_GAP_MS, Math.max(0, time - lastPress));
+    lastPress = time;
   }
 
   function saveGame() {
-    storage.set(STATE_KEY, { ...game.save(), play: fair.save(), removed });
+    storage.set(STATE_KEY, { ...game.save(), play: { moves: play.moves, ms: Math.round(play.ms) }, removed });
   }
 
   // Games saved before moves were counted: work out about how many it took.
@@ -77,8 +89,8 @@
 
   function getResults() {
     let online = storage.get(ONLINE_KEY);
-    if (game.score > (online?.score || 0) && !fair.automated && !removed) {
-      online = { score: game.score, moves: fair.moves, seconds: fair.seconds };
+    if (game.score > (online?.score || 0) && !removed) {
+      online = { score: game.score, moves: play.moves, seconds: Math.floor(play.ms / 1000) };
       storage.set(ONLINE_KEY, online);
     }
     // Scores already online from before moves were counted stay as they are.
@@ -170,7 +182,6 @@
     bestEl.textContent = best;
     const rows = game.values().map((row) => row.map((v) => v || 'empty').join(', '));
     boardEl.setAttribute('aria-label', `2048 board. ${rows.join('; ')}`);
-    for (const note of document.querySelectorAll('.automated-note')) note.hidden = !fair.automated;
   }
 
   function updateOverlay() {
@@ -184,16 +195,11 @@
 
   // ---------- Actions ----------
 
-  function move(direction, event) {
+  function move(direction) {
     if (game.isPaused()) return;
     finishPending(); // fast key presses skip the rest of the last animation
     const result = game.move(direction);
-    fair.press({
-      time: performance.now(),
-      trusted: event.isTrusted,
-      held: event.repeat,
-      moved: Boolean(result),
-    });
+    recordPress(performance.now(), Boolean(result));
     if (!result) return;
     animateMove(result);
     updateInfo();
@@ -203,7 +209,7 @@
   function newGame() {
     leaderboard.sync(); // keep a good score even if the game wasn't finished
     game.reset();
-    startFairPlay();
+    startPlay();
     removed = false;
     saveGame();
     drawAll();
@@ -222,7 +228,7 @@
     const direction = KEYS[event.code];
     if (!direction) return;
     event.preventDefault(); // stop the page from scrolling
-    move(direction, event);
+    move(direction);
   });
 
   let swipeStart = null;
@@ -238,8 +244,8 @@
     const dy = event.clientY - swipeStart.y;
     if (Math.max(Math.abs(dx), Math.abs(dy)) < SWIPE_PX) return;
     swipeStart = null; // one move per swipe
-    if (Math.abs(dx) > Math.abs(dy)) move(dx > 0 ? 'right' : 'left', event);
-    else move(dy > 0 ? 'down' : 'up', event);
+    if (Math.abs(dx) > Math.abs(dy)) move(dx > 0 ? 'right' : 'left');
+    else move(dy > 0 ? 'down' : 'up');
   });
 
   for (const type of ['pointerup', 'pointercancel']) {
@@ -272,6 +278,6 @@
   const saved = storage.get(STATE_KEY);
   const continued = game.load(saved); // keeps the fresh game if nothing was saved
   removed = Boolean(continued && saved.removed);
-  startFairPlay(continued ? saved.play || estimatePlay() : null);
+  startPlay(continued ? saved.play || estimatePlay() : null);
   drawAll();
 })();
