@@ -1,0 +1,10 @@
+{
+  "name": "game-referee",
+  "main": "worker.js",
+  "compatibility_date": "2026-12-01",
+  "durable_objects": { "bindings": [{ "name": "GAMES", "class_name": "GameRoom" }] },
+  "migrations": [{ "tag": "v1", "new_sqlite_classes": ["GameRoom"] }],
+  "vars": { "PROJECT": "game-2048-ad4fe" }
+  // The private Firebase key is a secret, never written here:
+  // npx wrangler secret put FIREBASE_KEY
+}

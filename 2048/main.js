@@ -5,7 +5,7 @@
   const SWIPE_PX = 30;
   const STATE_KEY = '2048-state';
   const BEST_KEY = '2048-best';
-  const ONLINE_KEY = '2048-online'; // the best game that may go on the leaderboard
+  const ONLINE_KEY = '2048-online'; // the best game not sent to the leaderboard yet
 
   const boardEl = document.getElementById('board');
   const tilesEl = document.getElementById('tiles');
@@ -36,55 +36,61 @@
     },
   };
 
-  const game = new Game();
+  let referee = null;
+  const game = new Game(() => (referee ? referee.random() : Math.random()));
   let best = Number(storage.get(BEST_KEY)) || 0;
-  const leaderboard = window.Leaderboard.create({
-    storage,
-    getResults,
-    getBoard: () => ({ path: 'scores', sortBy: 'score', direction: 'desc' }),
-    formatResult: ({ score }) => Number(score).toLocaleString(),
-    onRemoved({ score }) {
-      storage.set(ONLINE_KEY, null);
-      // The game that made the deleted score may still be on the board.
-      if (game.score >= score) {
-        removed = true;
-        saveGame();
-      }
-    },
-  });
+  let leaderboard;
 
-  // ---------- Fair play ----------
-  // Bots can play and keep their own best score, but don't get on the leaderboard.
+  // ---------- Leaderboard ----------
+  // Only games checked by the referee count. Bots can still play for themselves.
 
-  let fair;
   let removed = false; // this game's score was deleted from the leaderboard
 
-  function startFairPlay(saved) {
-    fair = new window.FairPlay(saved, window.FairPlay.isTool(navigator));
-  }
-
   function saveGame() {
-    storage.set(STATE_KEY, { ...game.save(), play: fair.save(), removed });
-  }
-
-  // Games saved before moves were counted: work out about how many it took.
-  // Each move adds 2.2 to the board on average.
-  function estimatePlay() {
-    const total = game.tiles().reduce((sum, tile) => sum + tile.value, 0);
-    const moves = Math.max(1, Math.round((total - 4) / 2.2));
-    return { moves, ms: moves * 500 };
+    storage.set(STATE_KEY, { ...game.save(), referee: referee.save(), removed });
   }
 
   function getResults() {
+    const { name, ...sent } = storage.get('leaderboard-sent')?.scores || {};
     let online = storage.get(ONLINE_KEY);
-    if (game.score > (online?.score || 0) && !fair.automated && !removed) {
-      online = { score: game.score, moves: fair.moves, seconds: fair.seconds };
+    if (!online?.ticket || online.score <= (sent.score || 0)) online = null;
+    const counts = referee.id && referee.ended !== 'refused' && !referee.automated && !removed;
+    if (counts && referee.score > (online?.score || sent.score || 0)) {
+      online = { score: referee.score, ticket: referee.ticket() };
       storage.set(ONLINE_KEY, online);
     }
-    // Scores already online from before moves were counted stay as they are.
-    const sent = storage.get('leaderboard-sent')?.scores;
-    if (sent && !sent.moves && sent.score >= (online?.score || 0)) online = { score: sent.score };
-    return online ? [{ path: 'scores', values: online }] : [];
+    if (online) return [{ path: 'scores', values: { score: online.score }, submit }];
+    return sent.score ? [{ path: 'scores', values: sent }] : [];
+  }
+
+  async function submit(login) {
+    const { score, ticket } = storage.get(ONLINE_KEY);
+    const entry = await referee.submit(ticket, login);
+    if (storage.get(ONLINE_KEY)?.score === score) storage.set(ONLINE_KEY, null);
+    return entry;
+  }
+
+  // Why the current game (or the rest of it) isn't on the leaderboard.
+  function getNote() {
+    if (referee.starting) return '';
+    if (referee.automated) return "This game looks automated, so it won't be added to the leaderboard.";
+    if (removed) return "This game's score was removed from the leaderboard. A new game will count.";
+    if (!referee.ended) return '';
+    if (referee.ended === 'offline' && referee.score) {
+      return `The connection was lost, so only your first ${referee.score.toLocaleString()} points count for the leaderboard.`;
+    }
+    if (referee.ended === 'offline') {
+      return "There was no connection when this game started, so it won't be added to the leaderboard.";
+    }
+    return "This game couldn't be checked, so it won't be added to the leaderboard. A new game will count.";
+  }
+
+  function updateNote() {
+    const text = getNote();
+    for (const note of document.querySelectorAll('.game-note')) {
+      note.hidden = !text;
+      note.textContent = text;
+    }
   }
 
   const tileEls = new Map(); // tile id -> element
@@ -170,7 +176,7 @@
     bestEl.textContent = best;
     const rows = game.values().map((row) => row.map((v) => v || 'empty').join(', '));
     boardEl.setAttribute('aria-label', `2048 board. ${rows.join('; ')}`);
-    for (const note of document.querySelectorAll('.automated-note')) note.hidden = !fair.automated;
+    updateNote();
   }
 
   function updateOverlay() {
@@ -184,27 +190,50 @@
 
   // ---------- Actions ----------
 
-  function move(direction, event) {
+  let queued = []; // presses made before the referee answered
+
+  function press(direction, { isTrusted: trusted, repeat: held = false }) {
+    if (game.isPaused()) return;
+    const time = performance.now();
+    if (referee.starting) queued.push({ direction, time, trusted, held });
+    else move({ direction, time, trusted, held });
+  }
+
+  function move({ direction, ...details }) {
     if (game.isPaused()) return;
     finishPending(); // fast key presses skip the rest of the last animation
     const result = game.move(direction);
-    fair.press({
-      time: performance.now(),
-      trusted: event.isTrusted,
-      held: event.repeat,
+    referee.press({
+      ...details,
+      key: direction[0].toUpperCase(),
       moved: Boolean(result),
+      score: game.score,
     });
-    if (!result) return;
-    animateMove(result);
-    updateInfo();
+    if (result) {
+      animateMove(result);
+      updateInfo();
+    }
     saveGame();
   }
 
+  async function connect() {
+    queued = [];
+    const tiles = game.tiles().map(({ row, col, value }) => [row, col, value]);
+    if (!(await referee.start(tiles))) return;
+    const waiting = queued;
+    queued = [];
+    waiting.forEach(move);
+  }
+
   function newGame() {
-    leaderboard.sync(); // keep a good score even if the game wasn't finished
+    getResults(); // keep a good score even if the game wasn't finished
+    leaderboard.sync();
+    const old = referee;
+    referee = null; // the two starting tiles don't come from the referee
     game.reset();
-    startFairPlay();
+    referee = old;
     removed = false;
+    connect();
     saveGame();
     drawAll();
   }
@@ -222,7 +251,7 @@
     const direction = KEYS[event.code];
     if (!direction) return;
     event.preventDefault(); // stop the page from scrolling
-    move(direction, event);
+    press(direction, event);
   });
 
   let swipeStart = null;
@@ -238,8 +267,8 @@
     const dy = event.clientY - swipeStart.y;
     if (Math.max(Math.abs(dx), Math.abs(dy)) < SWIPE_PX) return;
     swipeStart = null; // one move per swipe
-    if (Math.abs(dx) > Math.abs(dy)) move(dx > 0 ? 'right' : 'left', event);
-    else move(dy > 0 ? 'down' : 'up', event);
+    if (Math.abs(dx) > Math.abs(dy)) press(dx > 0 ? 'right' : 'left', event);
+    else press(dy > 0 ? 'down' : 'up', event);
   });
 
   for (const type of ['pointerup', 'pointercancel']) {
@@ -272,6 +301,25 @@
   const saved = storage.get(STATE_KEY);
   const continued = game.load(saved); // keeps the fresh game if nothing was saved
   removed = Boolean(continued && saved.removed);
-  startFairPlay(continued ? saved.play || estimatePlay() : null);
+  referee = window.Referee.create(continued ? saved.referee : null, () => {
+    saveGame();
+    updateNote();
+  });
+  // Nothing was played yet, so it can still be connected.
+  if (!continued || (!game.score && !referee.id && game.tiles().length === 2)) connect();
   drawAll();
+  leaderboard = window.Leaderboard.create({
+    storage,
+    getResults,
+    getBoard: () => ({ path: 'scores', sortBy: 'score', direction: 'desc' }),
+    formatResult: ({ score }) => Number(score).toLocaleString(),
+    onRemoved({ score }) {
+      storage.set(ONLINE_KEY, null);
+      // The game that made the deleted score may still be on the board.
+      if (referee.score >= score) {
+        removed = true;
+        saveGame();
+      }
+    },
+  });
 })();

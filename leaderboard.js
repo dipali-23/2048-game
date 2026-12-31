@@ -1,6 +1,8 @@
 // Online top 10, stored in Firebase and shared by all games.
 // The games work normally without it. Each game says what to save and show:
-//   getResults()    the player's best results: [{ path, values }]
+//   getResults()    the player's best results: [{ path, values, submit }]
+//                   submit({ name, token }) is only for scores checked by a server:
+//                   it returns the values that were saved, or null if refused
 //   getBoard()      the list to show: { path, sortBy, direction }
 //   formatResult()  the text shown next to a name
 //   onRemoved()     optional: this player's entry was deleted from the database
@@ -16,6 +18,7 @@
   };
   const SDK = 'https://www.gstatic.com/firebasejs/13.5.1';
   const TOP = 10;
+  const CHECKED = ['scores']; // lists that only a server can add scores to
   const NAME_KEY = '2048-name';
   const SKIP_KEY = '2048-name-skipped';
   const SENT_KEY = 'leaderboard-sent'; // what was last saved online, by path
@@ -73,6 +76,22 @@
       updatedAt: dbSdk.serverTimestamp(),
     });
     return uid;
+  }
+
+  // Scores checked by a server can't be written from here, only renamed.
+  // Returns null if the entry was deleted.
+  async function renameResult(path, { name }) {
+    const { uid, db, dbSdk } = await signIn();
+    const ref = dbSdk.doc(db, path, uid);
+    if (!(await dbSdk.getDoc(ref)).exists()) return null;
+    await dbSdk.updateDoc(ref, { name, updatedAt: dbSdk.serverTimestamp() });
+    return uid;
+  }
+
+  async function getLogin() {
+    const { uid } = await signIn();
+    const { auth } = await connect();
+    return { uid, token: await auth.currentUser.getIdToken() };
   }
 
   // Returns the user id, and whether this player has an entry in a list.
@@ -181,10 +200,29 @@
     function getEntries(name) {
       const entries = new Map();
       for (const [path, entry] of Object.entries(storage.get(SENT_KEY) || {})) {
-        entries.set(path, { ...entry, name });
+        entries.set(path, { entry: { ...entry, name } });
       }
-      for (const { path, values } of getResults()) entries.set(path, { name, ...values });
+      for (const { path, values, submit } of getResults()) {
+        entries.set(path, { entry: { name, ...values }, submit });
+      }
       return [...entries];
+    }
+
+    // Returns what is online now, or null if it isn't there.
+    async function send(path, { entry, submit }) {
+      let uid;
+      if (submit) {
+        const login = await getLogin();
+        const values = await submit({ name: entry.name, token: login.token });
+        // Refused: an older score may still be online.
+        if (!values) return (storage.get(SENT_KEY) || {})[path] || null;
+        entry = { name: entry.name, ...values };
+        uid = login.uid;
+      } else if (CHECKED.includes(path)) uid = await renameResult(path, entry);
+      else uid = await saveResult(path, entry);
+      if (!uid) return null;
+      storage.set(UID_KEY, uid);
+      return entry;
     }
 
     // Sends each best result that changed (or whose nickname changed) since last time.
@@ -194,8 +232,8 @@
         if (!name) return;
         await checkRemoved();
         const key = nameKey(name);
-        const isSent = ([path, entry]) =>
-          JSON.stringify((storage.get(SENT_KEY) || {})[path]) === JSON.stringify(entry);
+        const isSent = ([path, { entry, submit }]) =>
+          !submit && JSON.stringify((storage.get(SENT_KEY) || {})[path]) === JSON.stringify(entry);
         const unsent = getEntries(name).filter((item) => !isSent(item));
         const owned = storage.get(OWNED_KEY) || [];
         if (!unsent.length && owned.length === 1 && owned[0] === key) return;
@@ -209,11 +247,11 @@
         nameTaken = false;
 
         let failure = null;
-        for (const [path, entry] of unsent) {
-          const sent = storage.get(SENT_KEY) || {};
+        for (const [path, item] of unsent) {
           try {
-            storage.set(UID_KEY, await saveResult(path, entry));
-            storage.set(SENT_KEY, { ...sent, [path]: entry });
+            const saved = await send(path, item);
+            const { [path]: old, ...others } = storage.get(SENT_KEY) || {};
+            storage.set(SENT_KEY, saved ? { ...others, [path]: saved } : others);
           } catch (error) {
             failure = error; // still try the other results
           }

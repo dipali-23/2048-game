@@ -45,49 +45,18 @@ service cloud.firestore {
     }
 
     // ---------- 2048: the highest score wins ----------
+    // Only the referee (see server/) can add scores. It uses a private key, so
+    // these rules don't apply to it. Players can change just their nickname.
     match /scores/{uid} {
-      // The most points possible when the tiles on the board add up to `total`.
-      // A tile made of 2s gives its own value for each time it was doubled.
-      function maxScore(total) {
-        return total * (total <= 256 ? 7 : total <= 1024 ? 9 : total <= 4096 ? 11
-          : total <= 16384 ? 13 : 16);
-      }
-
-      function isValid() {
+      function isRenamed() {
         let d = request.resource.data;
-        return d.keys().hasOnly(['name', 'score', 'moves', 'seconds', 'updatedAt'])
-          && d.keys().hasAll(['name', 'score', 'moves', 'seconds', 'updatedAt'])
-          && hasNameAndTime(d)
-          && d.score is int
-          && d.score >= 4
-          && d.score <= 3932156   // highest score possible in 2048
-          && d.score % 4 == 0     // every merge adds a multiple of 4
-          && d.moves is int
-          && d.moves >= 1
-          && d.moves <= 200000
-          // Each move adds 2.2 to the board on average. 2.6 + 40 leaves room for luck.
-          && d.score <= maxScore(d.moves * 13 / 5 + 40)
-          && d.seconds is int
-          && d.seconds >= 0
-          && d.seconds <= 100000000
-          && d.moves <= d.seconds * 12 + 20;   // nobody keeps up 12 moves a second
-      }
-
-      // Scores from before moves were counted can still change their nickname.
-      function isOldScoreRenamed() {
-        let d = request.resource.data;
-        return d.keys().hasOnly(['name', 'score', 'updatedAt'])
-          && d.keys().hasAll(['name', 'score', 'updatedAt'])
-          && !('moves' in resource.data)
-          && d.score == resource.data.score
+        return d.diff(resource.data).affectedKeys().hasOnly(['name', 'updatedAt'])
           && hasNameAndTime(d);
       }
 
       allow get: if true;
       allow list: if request.query.limit <= 10;
-      allow create: if isOwner(uid) && isValid();
-      allow update: if isOwner(uid) && (isOldScoreRenamed() || (isValid()
-        && request.resource.data.score >= resource.data.score));
+      allow update: if isOwner(uid) && isRenamed();
       allow delete: if isOwner(uid);
     }
 
@@ -140,6 +109,6 @@ service cloud.firestore {
       allow delete: if isOwner(uid);
     }
 
-    // Everything else stays locked.
+    // Everything else stays locked, like the referee's recordings in `checks`.
   }
 }

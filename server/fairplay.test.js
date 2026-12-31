@@ -1,7 +1,7 @@
 // Run with: node --test
-const test = require('node:test');
-const assert = require('node:assert/strict');
-const { FairPlay } = require('./fairplay.js');
+import test from 'node:test';
+import assert from 'node:assert/strict';
+import { FairPlay } from './fairplay.js';
 
 // Repeatable random numbers, so a test never fails by chance.
 function seeded(seed) {
@@ -62,9 +62,6 @@ test('automation tools and page scripts are flagged', () => {
   assert.equal(play(1, { ...slow, tool: true }).automated, true);
   assert.equal(play(4, { ...slow, trusted: false }).automated, false);
   assert.equal(play(5, { ...slow, trusted: false }).automated, true);
-  assert.equal(FairPlay.isTool({ webdriver: true, userAgent: 'Chrome' }), true);
-  assert.equal(FairPlay.isTool({ webdriver: false, userAgent: 'HeadlessChrome/1' }), true);
-  assert.equal(FairPlay.isTool({ webdriver: false, userAgent: 'Chrome/1' }), false);
 });
 
 test('reloading the page does not clear what was seen', () => {
